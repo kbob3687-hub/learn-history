@@ -40,8 +40,23 @@ class Card:
         return f'[{self.day} · {self.title}]({prefix}{self.path}#{self.key})'
 
     def point(self, home=False):
+        details = []
+        if self.fields.get('用户追问'):
+            details.append('来自本人追问')
+        if self.fields.get('参考答案'):
+            details.append('附参考答案')
         return (f'**{self.priority} · {self.state}**　{self.fields["复习"]}'
-                f'  \n  {self.project} · {self.link(home)}')
+                f'  \n  {" · ".join([self.project, self.link(home), *details])}')
+
+    def resume_entry(self):
+        category = self.fields.get('简历用途')
+        heading = ' · '.join(filter(None, (self.value, category, self.project, self.title)))
+        lines = [f'### {heading}', '', self.fields['简历'], '']
+        if self.fields.get('个人贡献'):
+            lines.append(f'- 个人贡献：{self.fields["个人贡献"]}')
+        lines.append(f'- 待补证据：{self.fields["待补证据"]}')
+        lines.append(f'- 掌握：{self.state}　{self.link()}')
+        return '\n'.join(lines)
 
 
 def one(tags, choices, location):
@@ -89,6 +104,10 @@ def parse(path):
         priority = one(tags, ('P0', 'P1', 'P2', '不排期'), location)
         if value != '普通记录' and not (fields.get('简历') and fields.get('待补证据')):
             raise ValueError(f'{location}：简历条目需要简历、待补证据字段。')
+        if '简历用途' in fields and (value == '普通记录' or fields['简历用途'] not in ('独立亮点', '项目支撑')):
+            raise ValueError(f'{location}：简历用途仅适用于简历条目，应为独立亮点或项目支撑。')
+        if fields.get('参考答案') and not fields.get('复习'):
+            raise ValueError(f'{location}：参考答案需要对应的复习问题。')
         if state != '无需复习' and not fields.get('复习'):
             raise ValueError(f'{location}：请填写复习问题。')
         if (state in ('无需复习', '已掌握')) != (priority == '不排期'):
@@ -108,7 +127,7 @@ def render(cards):
     rank = {'简历核心': 0, '简历候选': 1, '普通记录': 2}
     resume = sorted([card for card in cards if card.value != '普通记录'], key=lambda card: rank[card.value])
     queue = sorted([card for card in cards if card.priority != '不排期'],
-                   key=lambda card: (card.priority, rank[card.value]))
+                   key=lambda card: (card.priority, not card.fields.get('用户追问'), rank[card.value]))
     known = [card for card in cards if card.state == '已掌握']
     bugs = [card for card in cards if 'Bug修复' in card.tags]
     pages = {}
@@ -124,9 +143,7 @@ def render(cards):
         timeline.append(f'## {project}')
         timeline.extend(f'- {card.link()}　#{card.value}　#{card.state}' for card in group)
     page(PROJECT, '项目时间线', timeline)
-    page(RESUME, '简历候选池', [
-        f'### {card.value} · {card.project} · {card.title}\n\n{card.fields["简历"]}\n\n'
-        f'- 待补证据：{card.fields["待补证据"]}\n- 掌握：{card.state}　{card.link()}' for card in resume])
+    page(RESUME, '简历候选池', [card.resume_entry() for card in resume])
     page(REVIEW, '待消化清单', ['- ' + card.point() for card in queue])
     page(KNOWN, '已掌握知识', [f'- {card.fields["复习"]}　{card.link()}  \n  依据：{card.fields["掌握依据"]}' for card in known])
     page(BUGS, 'Bug 与踩坑', [f'- {card.project} · {card.link()}  \n  根因：{card.fields["根因"]}' for card in bugs])
