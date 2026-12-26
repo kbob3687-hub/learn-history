@@ -1,4 +1,4 @@
 interface:
   display_name: "开发成长档案"
-  short_description: "随手记开发细节，收工时汇总双端记录，积累简历素材和技术复习题"
-  default_prompt: "用 $dev-journal 汇总今天的开发记录，合并随手记，更新简历候选和待复习清单。"
+  short_description: "把日常开发合成可追问的项目经历，每次用一道真实问题练习"
+  default_prompt: "用 $dev-journal 总结今天的开发，合并重复知识，挑出值得复习的问题和项目经历。"

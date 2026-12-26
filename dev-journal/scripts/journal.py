@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from evidence import SECRET, ZONE
+import study
 
 
 ROOT = Path(os.environ.get('DEV_JOURNAL_HOME') or Path.home() / 'DevJournal').expanduser()
@@ -55,7 +56,7 @@ class Card:
         if self.fields.get('个人贡献'):
             lines.append(f'- 个人贡献：{self.fields["个人贡献"]}')
         lines.append(f'- 待补证据：{self.fields["待补证据"]}')
-        lines.append(f'- 掌握：{self.state}　{self.link()}')
+        lines.append(f'- 记录时：{self.state}　{self.link()}')
         return '\n'.join(lines)
 
 
@@ -119,7 +120,7 @@ def parse(path):
         yield Card(day, key, title, project, tags, value, state, priority, fields, relative)
 
 
-def render(cards):
+def render(cards, topics):
     days, projects = defaultdict(list), defaultdict(list)
     for card in cards:
         days[card.day].append(card)
@@ -133,7 +134,9 @@ def render(cards):
     pages = {}
 
     def page(path, title, lines):
-        note = '> 自动索引，请在原始日志中修改。'
+        if not lines and not (ROOT / path).exists():
+            return
+        note = '> 自动生成，请勿直接编辑。'
         if path != HOME:
             note += f'　[返回看板](../{HOME})'
         pages[path] = '\n\n'.join([MARKER, '# ' + title, note, *(lines or ['暂无记录。'])]) + '\n'
@@ -142,27 +145,51 @@ def render(cards):
     for project, group in projects.items():
         timeline.append(f'## {project}')
         timeline.extend(f'- {card.link()}　#{card.value}　#{card.state}' for card in group)
-    page(PROJECT, '项目时间线', timeline)
+    page(PROJECT, '项目时间线', timeline if len(cards) > 1 or (ROOT / PROJECT).exists() else [])
     page(RESUME, '简历候选池', [card.resume_entry() for card in resume])
-    page(REVIEW, '待消化清单', ['- ' + card.point() for card in queue])
-    page(KNOWN, '已掌握知识', [f'- {card.fields["复习"]}　{card.link()}  \n  依据：{card.fields["掌握依据"]}' for card in known])
+    page(REVIEW, '复习主题' if topics else '待消化清单',
+         study.outline(topics) if topics else ['- ' + card.point() for card in queue])
+    applied = [f'- {name} · L{t["level"]} · {t["last"]}　{t["note"]}'
+               for name, t in topics.items() if t.get('level', 0) >= 3]
+    page(KNOWN, '已掌握知识', applied + [f'- {card.fields["复习"]}　{card.link()}  \n  依据：{card.fields["掌握依据"]}' for card in known])
     page(BUGS, 'Bug 与踩坑', [f'- {card.project} · {card.link()}  \n  根因：{card.fields["根因"]}' for card in bugs])
+    focus = ['## 今天只学一件事', queue[0].point(True)] if queue else []
+    if topics:
+        gaps = [name for name, t in topics.items() if study.pending(t)]
+        progress = f'　·　[已验证能应用 {len(applied)}]({KNOWN})' if applied else ''
+        focus = [f'[复习主题 {len(topics)}]({REVIEW})　·　技术欠账 {len(gaps)}{progress}',
+                 '试试说「我有 10 分钟，拿我的项目考我，答完记进度」。']
+        if gaps:
+            focus.append('**优先验证**　' + '、'.join(gaps[:2]))
+    links = [f'[{label}]({path})' for path, label in [
+        (PROJECT, '项目时间线'), (RESUME, f'简历素材 {len(resume)}'), (BUGS, 'Bug 索引')
+    ] if path in pages]
+    if queue and not topics:
+        links.append(f'[待消化清单]({REVIEW})')
+    if known and not applied:
+        links.append(f'[已掌握知识]({KNOWN})')
+    if (ROOT / study.INTERVIEW).exists():
+        links.insert(0, f'[项目面试]({study.INTERVIEW})')
+    if (ROOT / '使用指南.md').exists():
+        links.append('[使用指南](使用指南.md)')
     page(HOME, '个人成长看板', [
-        f'[项目时间线]({PROJECT})　·　[Bug 索引]({BUGS})',
-        f'**{len(days)}** 天记录，**{len(cards)}** 件事，涉及 **{len(projects)}** 个项目。',
-        f'[简历素材 {len(resume)}]({RESUME})　·　[待复习 {len(queue)}]({REVIEW})　·　[已掌握 {len(known)}]({KNOWN})',
-        '## 今天只学一件事', queue[0].point(True) if queue else '目前没有待复习的问题。',
-        '## 最近日志', *[f'- [{day}]({group[0].path})　{len(group)} 项 · ' + '、'.join(dict.fromkeys(card.project for card in group))
-                      for day, group in list(days.items())[:14]],
-    ])
+        *focus, '　·　'.join(links),
+        f'## 最近日志 · 共 {len(days)} 天，{len(cards)} 件事，{len(projects)} 个项目',
+        '　·　'.join(f'[{day}]({group[0].path})' for day, group in list(days.items())[:14]),
+    ] if cards else [])
     return pages
 
 
-def build(check):
+def load_cards():
     paths = sorted((ROOT / DAILY).glob('*/*/????-??-??.md'), reverse=True)
-    cards = [card for path in paths for card in parse(path)]
+    return [card for path in paths for card in parse(path)]
+
+
+def build(check):
+    cards = load_cards()
+    topics = study.load(ROOT, cards)
     changes = {}
-    for relative, text in render(cards).items():
+    for relative, text in render(cards, topics).items():
         path = ROOT / relative
         if path.exists():
             current = path.read_text(encoding='utf-8-sig')
@@ -178,13 +205,23 @@ def build(check):
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w', encoding='utf-8') as output:
             output.write(text)
         os.replace(output.name, path)
-    print(f'{len(paths)} 天 · {len(cards)} 项 · 更新 {len(changes)} 份索引')
+    print(f'{len({c.day for c in cards})} 天 · {len(cards)} 项 · {len(topics)} 个主题 · 更新 {len(changes)} 份索引')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='校验成长日志，生成可重建的 Markdown 索引。')
-    parser.add_argument('command', choices=['build', 'check', 'day'])
-    parser.add_argument('--date', type=date.fromisoformat, default=datetime.now(ZONE).date())
+    commands = parser.add_subparsers(dest='command', required=True)
+    today = datetime.now(ZONE).date()
+    for command in ('day', 'build', 'check', 'review', 'record'):
+        sub = commands.add_parser(command)
+        sub.add_argument('--date', type=date.fromisoformat, default=today)
+        if command == 'review':
+            sub.add_argument('--minutes', type=int, default=10)
+            sub.add_argument('--group', default='实践')
+        if command == 'record':
+            sub.add_argument('topic')
+            sub.add_argument('level', type=int, choices=range(5))
+            sub.add_argument('evidence')
     args = parser.parse_args()
     try:
         if args.command == 'day':
@@ -192,6 +229,22 @@ if __name__ == '__main__':
             print(target)
             if target.exists():
                 print(target.read_text(encoding='utf-8-sig'))
+        elif args.command == 'review':
+            topics = study.load(ROOT, load_cards())
+            if args.minutes < 1:
+                parser.error('复习时间应为正整数。')
+            item = study.select(topics, args.date, args.minutes, args.group)
+            if item:
+                print(f'{item["分钟"]} 分钟\n{item["问题"]}')
+            elif not topics:
+                print('尚未提炼主题，可先从已有日报挑一道题。')
+            else:
+                print('该分组和时长内没有到期题。')
+        elif args.command == 'record':
+            if args.date > today:
+                parser.error('不能预记未来的答题结果。')
+            study.record(ROOT, study.load(ROOT, load_cards()), args.date, args.topic, args.level, args.evidence)
+            build(False)
         else:
             build(args.command == 'check')
     except (ValueError, OSError) as error:
