@@ -24,11 +24,12 @@ SECRET = re.compile(
     r'|(?:password|passwd|api[_-]?key|secret(?:id|key)?|token|cookie|authorization|密码|密钥)'
     r'''[\s"']*[:=：]\s*\S+|(?:sk-|gh[pousr]_|github_pat_|AKIA|AKID|AIza)[\w-]{12,}'''
     r'|://[^\s/]+:[^\s/]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+'
+    r'|(?:密码|口令|密钥|secret|password|token)[\s*`"：:＝=为是]+[a-zA-Z0-9!@#$%_-]{5,}'
 )
 
 
 def clean(text):
-    if SECRET.search(text):
+    if SECRET.search(text) or SECRET.search(re.sub(r'[*`]', '', text)):
         return '〔疑似含凭据，整条隐藏〕'
     text = re.sub(r'```.*?(?:```|$)', '〔省略代码块〕', text, flags=re.S)
     text = re.sub(r'https?://\S+|[\w.+-]+@[\w.-]+\.[A-Za-z]+|\b1[3-9]\d{9}\b', '〔已遮盖〕', text)

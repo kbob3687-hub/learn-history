@@ -1,14 +1,17 @@
 import argparse
 import os
 import re
+import sqlite3
 import tempfile
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
 from evidence import SECRET, ZONE
 import study
+import knowledge as kb
 
 
 ROOT = Path(os.environ.get('DEV_JOURNAL_HOME') or Path.home() / 'DevJournal').expanduser()
@@ -147,14 +150,46 @@ def render(cards, topics):
         timeline.extend(f'- {card.link()}　#{card.value}　#{card.state}' for card in group)
     page(PROJECT, '项目时间线', timeline if len(cards) > 1 or (ROOT / PROJECT).exists() else [])
     page(RESUME, '简历候选池', [card.resume_entry() for card in resume])
-    page(REVIEW, '复习主题' if topics else '待消化清单',
-         study.outline(topics) if topics else ['- ' + card.point() for card in queue])
+    upgraded = kb.enabled(ROOT)
+    if upgraded:
+        import insights
+        import practice
+        with closing(kb.connect(ROOT)) as db:
+            db.execute('BEGIN')
+            states, _ = practice.book(db, datetime.now(ZONE).date())
+        upgraded = bool(states)
+    if upgraded:
+        details, checks = insights.markdown(states, cards)
+        page(kb.MAP, '知识地图 · 学习时阅读', details)
+        page(kb.AUDIT, '面试审计', checks)
+        page(REVIEW, '开始独立复习', [
+            '直接说「开始今日复习」。一次一道，预测和正式作答分开，题目页不显示答案。',
+            f'已整理 {len(states)} 个独立验证主题。旧记录仅保留原始口径。',
+            f'结束练习后可以查看[知识地图](知识地图.md)和[既往记录](../{PROJECT})。'
+            if PROJECT in pages else '[练习结束后看知识地图](知识地图.md)'])
+    else:
+        page(REVIEW, '复习主题' if topics else '待消化清单',
+             study.outline(topics) if topics else ['- ' + card.point() for card in queue])
     applied = [f'- {name} · L{t["level"]} · {t["last"]}　{t["note"]}'
                for name, t in topics.items() if t.get('level', 0) >= 3]
-    page(KNOWN, '已掌握知识', applied + [f'- {card.fields["复习"]}　{card.link()}  \n  依据：{card.fields["掌握依据"]}' for card in known])
+    if upgraded:
+        applied = [f'- [{s["item"]["name"]}](知识地图.md#{k}) · L{s["level"]} · 最近独立验证 {s["last"]["closed"][:10]}'
+                   for k, s in states.items() if s['level'] >= 3 and s['last']]
+        page(KNOWN, '独立通过业务推理及以上', applied)
+    else:
+        page(KNOWN, '已掌握知识', applied + [f'- {card.fields["复习"]}　{card.link()}  \n  依据：{card.fields["掌握依据"]}' for card in known])
     page(BUGS, 'Bug 与踩坑', [f'- {card.project} · {card.link()}  \n  根因：{card.fields["根因"]}' for card in bugs])
     focus = ['## 今天只学一件事', queue[0].point(True)] if queue else []
-    if topics:
+    if upgraded:
+        focus = [f'[开始今日复习]({REVIEW})　·　[知识地图 {len(states)}]({kb.MAP})',
+                 f'独立复述及以上 {sum(s["level"] >= 2 for s in states.values())}　·　'
+                 f'业务推理及以上 {len(applied)}　·　独立迁移 {sum(s["level"] == 5 for s in states.values())}',
+                 '说「开始今日复习」。首次先回想、报把握，正式作答从预测次日开始。说「查看本周学习报告」看实际进步。']
+        if kb.AUDIT in pages:
+            focus.append(f'[简历与三轮追问审计]({kb.AUDIT})')
+        if applied:
+            focus.append(f'[独立通过记录]({KNOWN})')
+    elif topics:
         gaps = [name for name, t in topics.items() if study.pending(t)]
         progress = f'　·　[已验证能应用 {len(applied)}]({KNOWN})' if applied else ''
         focus = [f'[复习主题 {len(topics)}]({REVIEW})　·　技术欠账 {len(gaps)}{progress}',
@@ -164,9 +199,9 @@ def render(cards, topics):
     links = [f'[{label}]({path})' for path, label in [
         (PROJECT, '项目时间线'), (RESUME, f'简历素材 {len(resume)}'), (BUGS, 'Bug 索引')
     ] if path in pages]
-    if queue and not topics:
+    if queue and not topics and not upgraded:
         links.append(f'[待消化清单]({REVIEW})')
-    if known and not applied:
+    if known and not applied and not upgraded:
         links.append(f'[已掌握知识]({KNOWN})')
     if (ROOT / study.INTERVIEW).exists():
         links.insert(0, f'[项目面试]({study.INTERVIEW})')
@@ -188,6 +223,11 @@ def load_cards():
 def build(check):
     cards = load_cards()
     topics = study.load(ROOT, cards)
+    if check and kb.enabled(ROOT):
+        from recall import check as verify
+        with closing(kb.connect(ROOT, keys=True)) as db:
+            db.execute('BEGIN')
+            verify(db, cards)
     changes = {}
     for relative, text in render(cards, topics).items():
         path = ROOT / relative
@@ -205,7 +245,12 @@ def build(check):
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w', encoding='utf-8') as output:
             output.write(text)
         os.replace(output.name, path)
-    print(f'{len({c.day for c in cards})} 天 · {len(cards)} 项 · {len(topics)} 个主题 · 更新 {len(changes)} 份索引')
+    total = f'{len(topics)} 个主题'
+    if kb.enabled(ROOT):
+        with closing(kb.connect(ROOT)) as db:
+            count = db.execute('SELECT COUNT(DISTINCT kid) FROM knowledge').fetchone()[0]
+        total = f'{count} 个独立验证主题 · {len(topics)} 个旧主题'
+    print(f'{len({c.day for c in cards})} 天 · {len(cards)} 项 · {total} · 更新 {len(changes)} 份索引')
 
 
 if __name__ == '__main__':
@@ -230,6 +275,10 @@ if __name__ == '__main__':
             if target.exists():
                 print(target.read_text(encoding='utf-8-sig'))
         elif args.command == 'review':
+            if kb.enabled(ROOT):
+                import recall
+                recall.main(['next', '--minutes', str(args.minutes), '--group', args.group])
+                raise SystemExit(0)
             topics = study.load(ROOT, load_cards())
             if args.minutes < 1:
                 parser.error('复习时间应为正整数。')
@@ -241,11 +290,13 @@ if __name__ == '__main__':
             else:
                 print('该分组和时长内没有到期题。')
         elif args.command == 'record':
+            if kb.enabled(ROOT):
+                raise ValueError('独立验证已启用。旧评分仅供回顾，不能直接指定等级。请先作答。')
             if args.date > today:
                 parser.error('不能预记未来的答题结果。')
             study.record(ROOT, study.load(ROOT, load_cards()), args.date, args.topic, args.level, args.evidence)
             build(False)
         else:
             build(args.command == 'check')
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error) as error:
         raise SystemExit(str(error))

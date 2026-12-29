@@ -1,4 +1,4 @@
 interface:
   display_name: "开发成长档案"
-  short_description: "把日常开发合成可追问的项目经历，每次用一道真实问题练习"
+  short_description: "保留开发证据，通过延迟自评、独立作答和三轮面试检验真实理解"
   default_prompt: "用 $dev-journal 总结今天的开发，合并重复知识，挑出值得复习的问题和项目经历。"
